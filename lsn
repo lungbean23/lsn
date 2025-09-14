@@ -1,0 +1,173 @@
+#!/usr/bin/bash
+# lsn: list directory entries with xattr note (default key: user.lsn) inline, or write/clear one.
+# Usage:
+#   lsn [DIR] [-r] [-n]          # list with notes (DIR default .); -r recurse; -n only entries that have a note
+#   lsn -w|--write PATH [NOTE...]# write NOTE (prompts if omitted)
+#   lsn -d|--delete PATH         # delete note on PATH
+#   lsn -h|--help                # help
+set -euo pipefail
+
+maxlen=66
+ATTR_KEY="${LSN_KEY:-user.lsn}"
+
+# ANSI (only when stdout is a TTY and NO_COLOR not set)
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  BOLD=$'\033[1m'; DIM=$'\033[2m'; GREEN=$'\033[32m'; RED=$'\033[31m'; RESET=$'\033[0m'
+else
+  BOLD=''; DIM=''; GREEN=''; RED=''; RESET=''
+fi
+CHECK=$'\xE2\x9C\x93' # ✓
+
+have_getfattr() { command -v getfattr >/dev/null 2>&1; }
+have_setfattr() { command -v setfattr >/dev/null 2>&1; }
+
+get_note() {
+  local path="$1"
+  if have_getfattr; then
+    getfattr --only-values -n "$ATTR_KEY" "$path" 2>/dev/null || true
+  else
+    xattr -p "$ATTR_KEY" "$path" 2>/dev/null || true
+  fi
+}
+
+set_note() {
+  local path="$1"; shift || true
+  local note="${*:-}"
+  note="$(printf '%s' "$note" | sed 's/^ *//;s/ *$//' | cut -c1-"$maxlen")"
+  if have_setfattr; then
+    setfattr -n "$ATTR_KEY" -v "$note" "$path"
+  else
+    xattr -w "$ATTR_KEY" "$note" "$path"
+  fi
+}
+
+clear_note() {
+  local path="$1"
+  if have_setfattr; then
+    setfattr -x "$ATTR_KEY" "$path" 2>/dev/null || true
+  else
+    xattr -d "$ATTR_KEY" "$path" 2>/dev/null || true
+  fi
+}
+
+usage() {
+  cat <<USAGE
+lsn - list directory entries with xattr notes (${ATTR_KEY}), or write/clear a note.
+
+Usage:
+  lsn [DIR] [-r] [-n]            List DIR (default .); -r recursive; -n only entries that have a note.
+  lsn -w|--write PATH [NOTE...]  Write NOTE to PATH (file or dir). Prompts if NOTE omitted.
+  lsn -d|--delete PATH           Delete the note on PATH.
+  lsn -h|--help                  Show help.
+
+Env:
+  LSN_KEY                        Override the xattr key (default: ${ATTR_KEY})
+USAGE
+}
+
+# ---------------- arg parse (lightweight, flags anywhere) ----------------
+mode="list"
+recurse=0
+only_noted=0
+path=""
+note_args=()
+
+if [[ $# -eq 0 ]]; then
+  # default list current directory
+  mode="list"
+else
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help) usage; exit 0 ;;
+      -r) recurse=1; shift ;;
+      -n|--only-noted) only_noted=1; shift ;;
+      -w|--write) mode="write"; shift; path="${1:-}"; [[ -n "${path}" ]] || { echo "lsn: missing PATH for --write" >&2; usage; exit 2; }; shift || true; note_args=("$@"); break ;;
+      -d|--delete) mode="delete"; shift; path="${1:-}"; [[ -n "${path}" ]] || { echo "lsn: missing PATH for --delete" >&2; usage; exit 2; }; shift ;; 
+      --) shift; break ;;
+      -*)
+        echo "lsn: unknown option: $1" >&2; usage; exit 2 ;;
+      *)
+        # first non-flag is the path to list
+        if [[ -z "${path}" ]]; then
+          path="$1"; shift
+        else
+          # extra args (ignored in list mode)
+          shift
+        fi
+        ;;
+    esac
+  done
+fi
+
+# ---------------- modes ----------------
+
+if [[ "$mode" == "write" ]]; then
+  if [[ ${#note_args[@]} -gt 0 ]]; then
+    set_note "$path" "${note_args[*]}"
+  else
+    if [[ -t 0 ]]; then
+      read -r -p "Enter note (max 66 chars): " note
+      set_note "$path" "$note"
+    else
+      echo "lsn: no NOTE provided on stdin" >&2; exit 2
+    fi
+  fi
+  new="$(get_note "$path")"
+  printf "%s %sWrote:%s %s\n" "$GREEN$CHECK$RESET" "$DIM" "$RESET" "$new"
+  exit 0
+fi
+
+if [[ "$mode" == "delete" ]]; then
+  clear_note "$path"
+  printf "%s %sCleared%s\n" "$GREEN$CHECK$RESET" "$DIM" "$RESET"
+  exit 0
+fi
+
+# ---------------- listing mode ----------------
+
+path="${path:-.}"
+
+if [[ -f "$path" ]]; then
+  echo "lsn: '$path' is a file. Did you mean to write a note? Try:"
+  echo "     lsn -w '$path' 'your note...'"
+  if [[ -t 0 ]]; then
+    read -r -p "Write a note now? [y/N] " ans
+    if [[ "$ans" =~ ^[Yy]$ ]]; then
+      read -r -p "Enter note (max 66 chars): " note
+      set_note "$path" "$note"
+      printf "%s %sWrote:%s %s\n" "$GREEN$CHECK$RESET" "$DIM" "$RESET" "$(get_note "$path")"
+    fi
+  fi
+  exit 2
+fi
+
+if [[ ! -d "$path" ]]; then
+  echo "lsn: '$path' not found or not a directory." >&2
+  exit 2
+fi
+
+has_get=0; have_getfattr && has_get=1
+
+if [[ $recurse -eq 1 ]]; then
+  list_cmd=(find "$path" -mindepth 1 -print0)
+else
+  list_cmd=(find "$path" -maxdepth 1 -mindepth 1 -print0)
+fi
+
+while IFS= read -r -d '' p; do
+  name="${p#$path/}"
+  if [[ $has_get -eq 1 ]]; then
+    note=$(getfattr --only-values -n "$ATTR_KEY" "$p" 2>/dev/null || true)
+  else
+    note=$(xattr -p "$ATTR_KEY" "$p" 2>/dev/null || true)
+  fi
+  if [[ $only_noted -eq 1 && -z "${note:-}" ]]; then
+    continue
+  fi
+  if [[ -n "${note:-}" ]]; then
+    printf "%-30s  %s# %s%s\n" "$name" "$DIM" "$note" "$RESET"
+  else
+    printf "%s\n" "$name"
+  fi
+done < <("${list_cmd[@]}")
+

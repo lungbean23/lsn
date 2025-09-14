@@ -1,0 +1,7 @@
+# rpmbuild bits
+*.src.rpm
+*.rpm
+~/rpmbuild/SOURCES/lsn-*.tar.gz
+# editor/system
+*~
+.DS_Store

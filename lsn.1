@@ -1,0 +1,55 @@
+.TH LSN 1 "2025-09-14" "lsn 1.0.0" "User Commands"
+.SH NAME
+lsn \- list files with extended\-attribute notes or write a note
+.SH SYNOPSIS
+.B lsn
+.RI [ DIR " [" -r "] ]"
+.br
+.B lsn -w
+.IR PATH " [" NOTE ... ]
+.br
+.B lsn --help
+.SH DESCRIPTION
+.B lsn
+prints directory entries and, when present, the value of the
+.B user.note
+extended attribute next to each name. On Linux it uses
+.BR getfattr (1) / setfattr (1) ;
+on macOS it uses
+.BR xattr (1) .
+.PP
+With
+.BR -w " or " --write ,
+it writes a short note (max 66 characters) to
+.IR PATH .
+If NOTE is omitted, a prompt is shown on interactive terminals.
+.SH OPTIONS
+.TP
+.BR -r
+Recursive listing (directories only).
+.TP
+.BR -w ", " --write
+Write a note to PATH (file or directory). Prompts if NOTE omitted.
+.TP
+.BR -h ", " --help
+Show usage.
+.SH NOTES
+Notes are stored in the
+.B user.note
+xattr and are not tracked by git. Some copy/archive tools drop xattrs unless
+explicitly preserved (e.g. \fBrsync -aX\fP, \fBtar --xattrs\fP, \fBcp --preserve=xattr\fP).
+Linux systems may require the \fBattr\fP package.
+.SH EXAMPLES
+List a directory with notes:
+.RS
+.nf
+lsn cli/rkfd/workflows
+.fi
+.RE
+Write a note to a file:
+.RS
+.nf
+lsn -w cli/rkfd/workflows/dev.py "Wizard dev harness"
+.fi
+.RE
+
